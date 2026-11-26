@@ -3,7 +3,9 @@ services:
     name: stockpilot
     runtime: node
     plan: free
-    buildCommand: npm ci && npm run build
+    # NODE_ENV=production (below) makes npm omit devDependencies, but the build
+    # needs them (typescript, vite). --include=dev overrides that.
+    buildCommand: npm ci --include=dev && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
