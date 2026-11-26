@@ -7,8 +7,10 @@ services:
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
+      # Render only ships specific Node builds; a major version is resolved to
+      # the newest patch they support (24.x LTS).
       - key: NODE_VERSION
-        value: 24.14.0
+        value: "24"
       - key: NODE_ENV
         value: production
       - key: JWT_SECRET
