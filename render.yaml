@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: stockpilot
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: 24.14.0
+      - key: NODE_ENV
+        value: production
+      - key: JWT_SECRET
+        generateValue: true
+      # Supabase connection string — add it in the Render dashboard
+      # (Environment → DATABASE_URL). Sync is off so it is never committed.
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_SSL
+        value: require
+      - key: DATABASE_POOL_MAX
+        value: 5
+      - key: SEED_ON_BOOT
+        value: "true"
+      - key: CLIENT_ORIGIN
+        sync: false
