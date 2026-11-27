@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Barcode,
   Banknote,
@@ -27,6 +28,7 @@ import type { CartLine, PaymentMethod, PendingSale, Product, Sale } from '../typ
 import { Badge, StockBadge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
+import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { EmptyState } from '../components/ui/EmptyState';
 import { Input } from '../components/ui/Field';
 import { Modal } from '../components/ui/Modal';
@@ -93,7 +95,8 @@ function saleToReceipt(sale: Sale): ReceiptData {
 }
 
 export function PosPage() {
-  const { user, settings } = useAuth();
+  const navigate = useNavigate();
+  const { user, settings, adminUnlocked, unlockAdmin } = useAuth();
   const business = useBusinessSettings();
   const { money } = useMoney();
   const { toast } = useToast();
@@ -113,7 +116,12 @@ export function PosPage() {
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [receipt, setReceipt] = useState<ReceiptData | null>(null);
   const [receiptOpen, setReceiptOpen] = useState(false);
+  const [viewedRecent, setViewedRecent] = useState<RecentSale | null>(null);
   const [recent, setRecent] = useState<RecentSale[]>([]);
+  const [deleteTarget, setDeleteTarget] = useState<RecentSale | null>(null);
+  const [deletePin, setDeletePin] = useState('');
+  const [deleteError, setDeleteError] = useState('');
+  const [deleting, setDeleting] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
   const [queueRows, setQueueRows] = useState<PendingSale[]>([]);
 
@@ -182,6 +190,7 @@ export function PosPage() {
     [cart],
   );
   const totalCents = Math.max(0, subtotalCents - discountCents);
+  const canDeleteReceipt = user?.role === 'owner';
 
   useEffect(() => {
     setDiscountCents((current) => Math.min(current, subtotalCents));
@@ -317,6 +326,7 @@ export function PosPage() {
       setPaymentOpen(false);
       setMobileCartOpen(false);
       setReceipt({ ...receiptBase, receiptNo: response.sale.receiptNo, createdAt: response.sale.createdAt });
+      setViewedRecent(null);
       setReceiptOpen(true);
       toast('Sale completed', {
         message: `${response.sale.receiptNo} · ${money(response.sale.totalCents)} · ${details.paymentMethod}`,
@@ -342,6 +352,7 @@ export function PosPage() {
           receiptNo: `OFF-${clientUuid.slice(0, 6).toUpperCase()}`,
           offline: true,
         });
+        setViewedRecent(null);
         setReceiptOpen(true);
         toast('Sale saved offline', {
           message: 'It is queued on this device and will sync when the connection returns.',
@@ -353,13 +364,51 @@ export function PosPage() {
     }
   };
 
-  const openRecent = async (id: number) => {
+  const openRecent = async (sale: RecentSale) => {
     try {
-      const response = await apiRequest<{ sale: Sale }>(`/sales/${id}`);
+      const response = await apiRequest<{ sale: Sale }>(`/sales/${sale.id}`);
       setReceipt(saleToReceipt(response.sale));
+      setViewedRecent(sale);
       setReceiptOpen(true);
     } catch {
       toast('Receipt unavailable', { message: 'Reconnect to view and reprint this sale.', tone: 'warning' });
+    }
+  };
+
+  const openDelete = (sale: RecentSale) => {
+    setDeleteTarget(sale);
+    setDeletePin('');
+    setDeleteError('');
+  };
+
+  const performDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      if (!adminUnlocked) await unlockAdmin(deletePin);
+      const response = await apiRequest<{ receiptNo: string }>(`/sales/${deleteTarget.id}`, {
+        method: 'DELETE',
+        admin: true,
+      });
+      toast('Receipt deleted', {
+        message: `${response.receiptNo} was permanently removed and its stock returned.`,
+        tone: 'success',
+      });
+      setDeleteTarget(null);
+      setDeletePin('');
+      setReceiptOpen(false);
+      setReceipt(null);
+      setViewedRecent(null);
+      void loadRecent();
+      void loadProducts({ silent: true });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not delete the receipt';
+      // Keep the PIN error inline so the owner can correct it and retry.
+      if (adminUnlocked) toast('Could not delete receipt', { message, tone: 'error' });
+      else setDeleteError(message);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -612,7 +661,21 @@ export function PosPage() {
                 <ShoppingBag className="h-4 w-4 text-ink-400" />
                 <p className="text-[12.5px] font-bold text-ink-900">Recent receipts</p>
               </div>
-              <span className="text-[10px] font-medium text-ink-400">Tap to reprint</span>
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] font-medium text-ink-400">
+                  {canDeleteReceipt ? 'View · print · delete' : 'Tap to reprint'}
+                </span>
+                {canDeleteReceipt ? (
+                  <button
+                    type="button"
+                    onClick={() => navigate('/analytics')}
+                    className="text-[10px] font-semibold text-sky-600 hover:underline"
+                    title="Open the full sales ledger"
+                  >
+                    All receipts →
+                  </button>
+                ) : null}
+              </div>
             </div>
             {recent.length === 0 ? (
               <p className="px-4 py-5 text-center text-[11.5px] text-ink-400">
@@ -623,11 +686,11 @@ export function PosPage() {
                 {recent.map((sale) => {
                   const Icon = PAYMENT_ICONS[sale.paymentMethod];
                   return (
-                    <li key={sale.id}>
+                    <li key={sale.id} className="flex items-center gap-1 pr-2">
                       <button
                         type="button"
-                        onClick={() => void openRecent(sale.id)}
-                        className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition hover:bg-slate-50"
+                        onClick={() => void openRecent(sale)}
+                        className="flex min-w-0 flex-1 items-center gap-3 px-4 py-2.5 text-left transition hover:bg-slate-50"
                       >
                         <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-ink-500">
                           <Icon className="h-4 w-4" />
@@ -641,6 +704,17 @@ export function PosPage() {
                         </div>
                         <span className="text-[12px] font-bold text-ink-900">{money(sale.totalCents)}</span>
                       </button>
+                      {canDeleteReceipt ? (
+                        <button
+                          type="button"
+                          onClick={() => openDelete(sale)}
+                          className="shrink-0 rounded-md p-1.5 text-ink-300 transition hover:bg-rose-50 hover:text-rose-600"
+                          aria-label={`Delete receipt ${sale.receiptNo}`}
+                          title="Delete receipt permanently"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      ) : null}
                     </li>
                   );
                 })}
@@ -732,7 +806,51 @@ export function PosPage() {
         onConfirm={completeSale}
       />
 
-      <ReceiptModal open={receiptOpen} data={receipt} onClose={() => setReceiptOpen(false)} />
+      <ReceiptModal
+        open={receiptOpen}
+        data={receipt}
+        onClose={() => setReceiptOpen(false)}
+        deleting={deleting}
+        onDelete={
+          canDeleteReceipt && viewedRecent
+            ? () => openDelete(viewedRecent)
+            : undefined
+        }
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onClose={() => {
+          setDeleteTarget(null);
+          setDeletePin('');
+          setDeleteError('');
+        }}
+        onConfirm={() => void performDelete()}
+        loading={deleting}
+        title="Delete this receipt permanently?"
+        description={`${deleteTarget?.receiptNo || ''} — ${deleteTarget ? money(deleteTarget.totalCents) : ''}. This erases the sale and receipt from every record and returns the items to stock. This cannot be undone.`}
+        confirmLabel={adminUnlocked ? 'Delete permanently' : 'Unlock & delete'}
+        cancelLabel="Keep receipt"
+      >
+        {!adminUnlocked ? (
+          <div className="mt-3">
+            <Input
+              autoFocus
+              type="password"
+              inputMode="numeric"
+              maxLength={4}
+              placeholder="4-digit owner PIN"
+              aria-label="Owner PIN"
+              className="text-center tracking-[0.4em]"
+              value={deletePin}
+              onChange={(event) => setDeletePin(event.target.value.replace(/\D/g, '').slice(0, 4))}
+              invalid={Boolean(deleteError)}
+            />
+            {deleteError ? <p className="mt-1 text-xs font-medium text-rose-600">{deleteError}</p> : null}
+            <p className="mt-1 text-[11px] text-ink-400">Enter the owner PIN to authorise this deletion.</p>
+          </div>
+        ) : null}
+      </ConfirmDialog>
 
       <Modal
         open={queueOpen}

@@ -421,7 +421,20 @@ export function SalesLedger({ from, to }: { from: string; to: string }) {
         </>
       )}
 
-      <ReceiptModal open={Boolean(receipt)} data={receipt} onClose={() => setReceipt(null)} />
+      <ReceiptModal
+        open={Boolean(receipt)}
+        data={receipt}
+        onClose={() => setReceipt(null)}
+        deleting={deleting}
+        onDelete={
+          canVoid && receipt
+            ? () => {
+                const row = rows.find((item) => item.receiptNo === receipt.receiptNo);
+                if (row) setDeleteTarget(row);
+              }
+            : undefined
+        }
+      />
 
       <ConfirmDialog
         open={Boolean(voidTarget)}

@@ -1,4 +1,4 @@
-import { Printer, CheckCircle2, CloudOff } from 'lucide-react';
+import { Printer, CheckCircle2, CloudOff, Trash2 } from 'lucide-react';
 import { useBusinessSettings } from '../../context/AuthContext';
 import { useMoney } from '../../hooks/useMoney';
 import { formatDateTime } from '../../lib/dates';
@@ -41,10 +41,15 @@ export function ReceiptModal({
   open,
   data,
   onClose,
+  onDelete,
+  deleting = false,
 }: {
   open: boolean;
   data: ReceiptData | null;
   onClose: () => void;
+  /** Shown only when an existing, persisted receipt is being viewed. */
+  onDelete?: () => void;
+  deleting?: boolean;
 }) {
   const business = useBusinessSettings();
   const { money } = useMoney();
@@ -63,6 +68,16 @@ export function ReceiptModal({
           <Button variant="secondary" onClick={onClose}>
             Done
           </Button>
+          {onDelete && !data.offline ? (
+            <Button
+              variant="danger"
+              leftIcon={<Trash2 className="h-4 w-4" />}
+              onClick={onDelete}
+              loading={deleting}
+            >
+              Delete receipt
+            </Button>
+          ) : null}
           <Button leftIcon={<Printer className="h-4 w-4" />} onClick={() => window.print()}>
             Print receipt
           </Button>
