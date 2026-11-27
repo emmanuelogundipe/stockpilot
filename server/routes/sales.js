@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { all, get, run, transaction } from '../db/index.js';
+import { all, get, getSetting, run, setSetting, transaction } from '../db/index.js';
 import { ApiError, asyncHandler, conflict, notFound, forbidden } from '../lib/http.js';
 import { int, oneOf, optionalStr, str, clientUuid } from '../lib/validate.js';
 import { requireAdmin, requireEmployee, writeAudit } from '../middleware/auth.js';
@@ -15,11 +15,18 @@ async function nextReceiptNumber() {
   const now = new Date();
   const key = `${now.getFullYear()}${pad(now.getMonth() + 1, 2)}${pad(now.getDate(), 2)}`;
   const prefix = `SP-${key}-`;
+  // Deleted receipts must never be reissued: a per-day counter survives the
+  // sale being removed. Compare it with the max still on file for databases
+  // created before the counter existed (and seeded data).
+  const counterKey = `receipt_seq_${key}`;
   const last = await get(
-    `SELECT receipt_no AS receiptNo FROM sales WHERE receipt_no LIKE :like ORDER BY id DESC LIMIT 1`,
+    `SELECT receipt_no AS receiptNo FROM sales WHERE receipt_no LIKE :like ORDER BY receipt_no DESC LIMIT 1`,
     { like: `${prefix}%` },
   );
-  const seq = last ? Number(last.receiptNo.split('-').pop()) + 1 : 1;
+  const fromRows = last ? Number(last.receiptNo.split('-').pop()) : 0;
+  const stored = Number(await getSetting(counterKey, 0)) || 0;
+  const seq = Math.max(fromRows, stored) + 1;
+  await setSetting(counterKey, seq);
   return `${prefix}${pad(seq)}`;
 }
 
@@ -285,5 +292,66 @@ salesRouter.post(
 
     await writeAudit(req.user, 'sale_voided', 'sale', id, { receiptNo: sale.receipt_no, totalCents: sale.total_cents });
     res.json({ sale: await saleWithItems(id, req.user.role) });
+  }),
+);
+
+/**
+ * Permanently remove a sale and its receipt. Owner only: unlike voiding, this
+ * erases the record from ledgers and reports, so it is deliberately stricter.
+ * Completed sales return their stock; voided sales already did at void time.
+ */
+salesRouter.delete(
+  '/:id',
+  requireAdmin(),
+  asyncHandler(async (req, res) => {
+    const id = int(req.params.id, 'Sale id', { min: 1 });
+    const sale = await get('SELECT * FROM sales WHERE id = :id', { id });
+    if (!sale) throw notFound('Sale not found');
+    if (req.user.role !== 'owner') {
+      throw forbidden('Only the owner can delete a sale', 'ROLE_FORBIDDEN');
+    }
+    const items = await all('SELECT * FROM sale_items WHERE sale_id = :id', { id });
+    const restock = sale.status === 'completed';
+
+    await transaction(async () => {
+      if (restock) {
+        for (const item of items) {
+          if (!item.product_id) continue;
+          const updated = await run(
+            `UPDATE products SET quantity = quantity + :quantity,
+               updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE id = :productId`,
+            { quantity: item.quantity, productId: item.product_id },
+          );
+          if (updated.changes) {
+            const product = await get('SELECT quantity FROM products WHERE id = :id', { id: item.product_id });
+            await run(
+              `INSERT INTO stock_movements (product_id, type, quantity, balance_after, unit_cost_cents, reference, note, created_by)
+               VALUES (:productId, 'void', :quantity, :balance, :cost, :reference, 'Sale deleted', :userId)`,
+              {
+                productId: item.product_id,
+                quantity: item.quantity,
+                balance: product.quantity,
+                cost: item.unit_cost_cents,
+                reference: sale.receipt_no,
+                userId: req.user.id,
+              },
+            );
+          }
+        }
+      }
+      // Explicit for portability; both schemas also have ON DELETE CASCADE.
+      await run('DELETE FROM sale_items WHERE sale_id = :id', { id });
+      await run('DELETE FROM sales WHERE id = :id', { id });
+    });
+
+    await writeAudit(req.user, 'sale_deleted', 'sale', id, {
+      receiptNo: sale.receipt_no,
+      totalCents: sale.total_cents,
+      status: sale.status,
+      itemCount: items.length,
+      restocked: restock,
+    });
+    res.json({ deleted: true, id, receiptNo: sale.receipt_no });
   }),
 );

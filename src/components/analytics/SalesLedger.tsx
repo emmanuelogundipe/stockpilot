@@ -7,6 +7,7 @@ import {
   ReceiptText,
   RefreshCw,
   Search,
+  Trash2,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -67,6 +68,8 @@ export function SalesLedger({ from, to }: { from: string; to: string }) {
   const [receipt, setReceipt] = useState<ReceiptData | null>(null);
   const [voidTarget, setVoidTarget] = useState<SalesLedgerRow | null>(null);
   const [voiding, setVoiding] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<SalesLedgerRow | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
@@ -141,6 +144,28 @@ export function SalesLedger({ from, to }: { from: string; to: string }) {
       });
     } finally {
       setVoiding(false);
+    }
+  };
+
+  const performDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await apiRequest(`/sales/${deleteTarget.id}`, { method: 'DELETE', admin: true });
+      toast('Sale deleted', {
+        message: `${deleteTarget.receiptNo} was permanently removed from the ledger and reports.`,
+        tone: 'success',
+      });
+      setDeleteTarget(null);
+      setReceipt(null);
+      setReloadKey((key) => key + 1);
+    } catch (err) {
+      toast('Could not delete the sale', {
+        message: err instanceof Error ? err.message : undefined,
+        tone: 'error',
+      });
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -293,6 +318,17 @@ export function SalesLedger({ from, to }: { from: string; to: string }) {
                             <Ban className="h-4 w-4" />
                           </button>
                         ) : null}
+                        {canVoid ? (
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(row)}
+                            className="rounded-lg p-1.5 text-ink-300 transition hover:bg-rose-50 hover:text-rose-600"
+                            aria-label={`Delete ${row.receiptNo}`}
+                            title="Delete sale permanently"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        ) : null}
                       </div>
                     </td>
                   </tr>
@@ -341,6 +377,16 @@ export function SalesLedger({ from, to }: { from: string; to: string }) {
                         <Ban className="h-3.5 w-3.5" />
                       </button>
                     ) : null}
+                    {canVoid ? (
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(row)}
+                        className="rounded-md p-1.5 text-ink-300 hover:bg-rose-50 hover:text-rose-600"
+                        aria-label="Delete sale permanently"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    ) : null}
                   </div>
                 </div>
               </li>
@@ -387,6 +433,21 @@ export function SalesLedger({ from, to }: { from: string; to: string }) {
         confirmLabel="Void sale"
         cancelLabel="Keep sale"
       />
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={() => void performDelete()}
+        loading={deleting}
+        title="Delete this sale permanently?"
+        description={`${deleteTarget?.receiptNo || ''} — ${deleteTarget ? money(deleteTarget.totalCents) : ''}. This removes the sale and its receipt from the ledger and all reports. ${deleteTarget?.status === 'completed' ? 'Stock will be returned to inventory.' : 'Stock was already returned when it was voided.'} This cannot be undone.`}
+        confirmLabel="Delete permanently"
+        cancelLabel="Keep sale"
+      >
+        <p className="mt-2 text-xs font-medium text-rose-600">
+          Unlike voiding, the receipt number will no longer exist in your records.
+        </p>
+      </ConfirmDialog>
     </section>
   );
 }
